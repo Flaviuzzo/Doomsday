@@ -177,6 +177,19 @@ footer { text-align: center; color: var(--muted); font-size: 0.68rem; padding: 2
 #progressCode { width: 100%; min-height: 90px; background: #0f0e17; color: var(--text); border: 1px solid #2a2840; border-radius: 8px; padding: 8px; font-size: 0.7rem; word-break: break-all; }
 .backup-btns { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
 .backup-btns button { background: transparent; border: 1px solid var(--violet); color: var(--text); padding: 8px 12px; border-radius: 8px; font-size: 0.8rem; }
+.move-btn { flex-shrink: 0; background: transparent; border: 1px solid #3a3860; color: var(--text); border-radius: 8px; padding: 4px 8px; font-size: 0.85rem; align-self: center; }
+.pin-tag { display: inline-block; margin-left: 6px; font-size: 0.72rem; color: #c9a8ff; white-space: nowrap; }
+.hint-line { font-size: 0.75rem; color: var(--muted); margin: -2px 0 10px; }
+.modal { position: fixed; inset: 0; z-index: 90; display: none; align-items: center; justify-content: center; background: rgba(15,14,23,0.85); padding: 20px; }
+.modal.show { display: flex; }
+.modal-box { background: var(--card); border: 1px solid var(--violet); border-radius: 14px; padding: 18px; width: 100%; max-width: 360px; }
+.modal-box h3 { margin: 0 0 4px; font-size: 0.98rem; }
+.modal-sub { font-size: 0.75rem; color: var(--muted); margin-bottom: 12px; }
+.modal-box input[type="date"] { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid #2a2840; background: #0f0e17; color: var(--text); font-size: 1rem; color-scheme: dark; }
+.modal-btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.modal-btns button { flex: 1 1 45%; background: transparent; border: 1px solid var(--violet); color: var(--text); padding: 9px 10px; border-radius: 8px; font-size: 0.82rem; }
+.modal-btns button.primary { background: var(--violet); }
+#moveErr { margin-top: 8px; font-size: 0.78rem; min-height: 1em; }
 #progressMsg { margin-top: 8px; font-size: 0.78rem; color: var(--gold); }
 </style>
 </head>
@@ -208,6 +221,30 @@ footer { text-align: center; color: var(--muted); font-size: 0.68rem; padding: 2
 </div>
 </div>
 
+<div class="modal" id="moveModal">
+<div class="modal-box">
+<h3 id="moveTitle"></h3>
+<div class="modal-sub" id="moveSub"></div>
+<input type="date" id="moveDate">
+<div class="modal-btns" id="planBtns">
+<button onclick="moveToToday()">Oggi</button>
+<button onclick="moveToTomorrow()">Domani</button>
+<button class="primary" onclick="moveToPicked()">Salva data</button>
+<button onclick="moveAuto()">Automatico</button>
+</div>
+<div class="modal-btns" id="seenBtns">
+<button onclick="seenYesterday()">Ieri</button>
+<button onclick="seenToday()">Oggi</button>
+<button class="primary" onclick="seenPicked()">Salva giorno di visione</button>
+</div>
+<div class="modal-btns">
+<button id="seenFromPlan" onclick="seenPicked()">✔ L'ho già visto: segnalo visto nel giorno scelto</button>
+<button onclick="closeMove()">Annulla</button>
+</div>
+<div id="moveErr" class="warn"></div>
+</div>
+</div>
+
 <main>
 <div class="today-box">
 <h2>📅 Oggi</h2>
@@ -221,6 +258,7 @@ footer { text-align: center; color: var(--muted); font-size: 0.68rem; padding: 2
 </details>
 
 <div class="upcoming-title">Programma giorno per giorno</div>
+<div class="hint-line">Tocca 📅 accanto a un titolo per cambiargli giorno, oppure per dire in che giorno l'hai visto (anche in passato): il resto si ricalcola da solo.</div>
 <div id="agendaList"></div>
 
 <details class="master-list">
@@ -565,6 +603,131 @@ push(); render();
 progMsg("Progresso ripristinato.");
 }
 
+function parseKey(k) { const p = k.split("-"); return new Date(+p[0], +p[1] - 1, +p[2]); }
+function setMove(id, key) {
+const st = loadState();
+const moves = st.__moves || {};
+if (key) moves[id] = key; else delete moves[id];
+st.__moves = moves;
+const todayKey = dateKey(new Date());
+if (st.__daily && st.__daily.date === todayKey) {
+const ids = st.__daily.ids.filter(x => x !== id);
+if (key === todayKey) ids.push(id);
+else if (!key && st.__daily.ids.includes(id)) ids.push(id);
+st.__daily.ids = ids;
+}
+saveState(st);
+render();
+}
+let moveItemId = null;
+function setChecked(id, val) {
+const st = loadState();
+st[id] = val;
+if (!val && st.__seen) delete st.__seen[id];
+saveState(st);
+render();
+}
+function dayShift(n) { const d = new Date(); return dateKey(new Date(d.getFullYear(), d.getMonth(), d.getDate() + n)); }
+// Segna un titolo come visto in un certo giorno. Se è un giorno passato, non conta nella quota di oggi:
+// il titolo esce dalla lista di oggi e viene rimpiazzato dai successivi in ordine cronologico.
+function setSeen(id, key) {
+const st = loadState();
+const todayKey = dateKey(new Date());
+st[id] = true;
+st.__seen = st.__seen || {};
+st.__seen[id] = key;
+const moves = st.__moves || {};
+delete moves[id];
+st.__moves = moves;
+if (key < todayKey && st.__daily && st.__daily.date === todayKey && st.__daily.ids.includes(id)) {
+const item = mcuTrack.find(i => i.id === id);
+const budget = item ? item.min : 0;
+const ids = st.__daily.ids.filter(x => x !== id);
+let added = 0;
+for (let k = 0; k < mcuTrack.length && added < budget; k++) {
+const c = mcuTrack[k];
+if (isChecked(st, c) || ids.includes(c.id)) continue;
+if (moves[c.id] && moves[c.id] !== todayKey) continue;
+ids.push(c.id); added += c.min;
+}
+st.__daily.ids = ids;
+}
+saveState(st);
+render();
+}
+function openMove(item, pins, checked) {
+moveItemId = item.id;
+document.getElementById("moveTitle").textContent = item.title;
+const inp = document.getElementById("moveDate");
+const t = new Date(); t.setHours(0,0,0,0);
+const st = loadState();
+inp.min = "2026-10-01";
+if (checked) {
+inp.max = dateKey(t);
+inp.value = (st.__seen && st.__seen[item.id]) || dateKey(t);
+document.getElementById("moveSub").textContent = "In che giorno l'hai visto? Se non è oggi, non conta nella quota di oggi e il resto si ricalcola.";
+} else {
+inp.max = dateKey(DEADLINE_DAY);
+inp.value = pins[item.id] || dateKey(t);
+document.getElementById("moveSub").textContent = "Scegli il giorno in cui lo vedrai: gli altri titoli si ridistribuiscono da soli per finire entro il 15 dicembre. Se l'hai già visto, scegli il giorno e premi \"L'ho già visto\".";
+}
+document.getElementById("planBtns").style.display = checked ? "none" : "flex";
+document.getElementById("seenBtns").style.display = checked ? "flex" : "none";
+document.getElementById("seenFromPlan").style.display = checked ? "none" : "block";
+document.getElementById("moveErr").textContent = "";
+document.getElementById("moveModal").classList.add("show");
+}
+function seenTo(key) {
+const err = document.getElementById("moveErr");
+if (!key) { err.textContent = "Scegli una data."; return; }
+if (key > dateKey(new Date())) { err.textContent = "Non puoi segnare visto in un giorno futuro."; return; }
+if (key < "2026-10-01") { err.textContent = "Data troppo vecchia."; return; }
+const id = moveItemId; closeMove();
+if (id) setSeen(id, key);
+}
+function seenYesterday() { seenTo(dayShift(-1)); }
+function seenToday() { seenTo(dayShift(0)); }
+function seenPicked() { seenTo(document.getElementById("moveDate").value); }
+function closeMove() { document.getElementById("moveModal").classList.remove("show"); moveItemId = null; }
+function moveTo(key) {
+const err = document.getElementById("moveErr");
+const t = new Date(); t.setHours(0,0,0,0);
+if (!key) { err.textContent = "Scegli una data."; return; }
+if (key < dateKey(t)) { err.textContent = "Quel giorno è già passato."; return; }
+if (key > dateKey(DEADLINE_DAY)) { err.textContent = "Dopo il 15 dicembre non si guarda più niente."; return; }
+if (loadRestDays().has(key)) { err.textContent = "Quel giorno è di pausa: togli prima la pausa dal calendario."; return; }
+const id = moveItemId; closeMove();
+if (id) setMove(id, key);
+}
+function moveToToday() { moveTo(dateKey(new Date())); }
+function moveToTomorrow() { const d = new Date(); moveTo(dateKey(new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1))); }
+function moveToPicked() { moveTo(document.getElementById("moveDate").value); }
+function moveAuto() { const id = moveItemId; closeMove(); if (id) setMove(id, null); }
+function moveBtn(item, pins, checked) {
+const b = document.createElement("button");
+b.className = "move-btn";
+b.textContent = "📅";
+b.title = checked ? "Cambia il giorno in cui l'hai visto" : "Cambia giorno di visione";
+b.addEventListener("click", () => openMove(item, pins, checked));
+return b;
+}
+function seenTag(item, state) {
+const k = state.__seen && state.__seen[item.id];
+if (!k || !isChecked(state, item)) return null;
+if (k === dateKey(new Date())) return null;
+const sp = document.createElement("span");
+sp.className = "pin-tag";
+sp.textContent = "✓ visto il " + formatDate(parseKey(k));
+return sp;
+}
+function pinTag(item, pins) {
+if (!pins[item.id]) return null;
+const sp = document.createElement("span");
+sp.className = "pin-tag";
+sp.textContent = "📌 " + formatDate(parseKey(pins[item.id]));
+return sp;
+}
+
 function loadState() { return cache.checks; }
 function saveState(state) { cache.checks = state; push(); }
 function loadRestDays() { return new Set([...cache.rest, ...PRESET_REST]); }
@@ -598,27 +761,38 @@ return days;
 // - un film lungo (>= LONG_MIN) sta da solo in una giornata
 // - non si supera mai il tetto di minuti del giorno (un film troppo lungo salta i giorni leggeri)
 // - l'ultimo giorno prende tutto quello che resta
-function buildSchedule(remaining, availableDays) {
+function buildSchedule(remaining, availableDays, pins) {
+pins = pins || {};
 const D = availableDays.length;
 const groups = availableDays.map(d => ({ date: d, items: [] }));
 if (D === 0 || remaining.length === 0) return groups;
+const idx = {};
+availableDays.forEach((d, k) => { idx[dateKey(d)] = k; });
+// titoli con data scelta a mano: vanno nel loro giorno; gli altri si distribuiscono
+const free = [];
+remaining.forEach(it => {
+const k = pins[it.id] !== undefined ? idx[pins[it.id]] : undefined;
+if (k !== undefined) groups[k].items.push(it); else free.push(it);
+});
+const pinnedLoad = groups.map(g => sumMin(g.items));
 const ruleOf = d => DAY_RULES[d.getDay()];
 let i = 0;
-for (let d = 0; d < D && i < remaining.length; d++) {
+for (let d = 0; d < D && i < free.length; d++) {
 const g = groups[d];
 const rule = ruleOf(g.date);
 if (d === D - 1) {
-while (i < remaining.length) g.items.push(remaining[i++]);
+while (i < free.length) g.items.push(free[i++]);
 break;
 }
 let leftMin = 0;
-for (let k = i; k < remaining.length; k++) leftMin += remaining[k].min;
+for (let k = i; k < free.length; k++) leftMin += free[k].min;
+for (let k = d; k < D; k++) leftMin += pinnedLoad[k];
 let leftW = 0;
 for (let k = d; k < D; k++) leftW += ruleOf(groups[k].date).w;
 const target = leftMin * rule.w / leftW;
-let load = 0;
-while (i < remaining.length) {
-const it = remaining[i];
+let load = pinnedLoad[d];
+while (i < free.length) {
+const it = free[i];
 const isLong = it.min >= LONG_MIN;
 if (g.items.length === 0) {
 if (it.min > rule.cap) break; // troppo lungo per questo giorno: lo lascio a un giorno più libero
@@ -632,6 +806,10 @@ if (load + it.min / 2 > target) break;
 g.items.push(it); load += it.min; i++;
 }
 }
+// dentro ogni giorno si rispetta l'ordine cronologico
+const order = {};
+mcuTrack.forEach((t, k) => { order[t.id] = k; });
+groups.forEach(g => g.items.sort((x, y) => order[x.id] - order[y.id]));
 return groups;
 }
 
@@ -705,7 +883,11 @@ renderCalendars(restDays, today);
 
 const remaining = mcuTrack.filter(item => !isChecked(state, item));
 const availableDays = buildAvailableDays(today, restDays);
-let schedule = buildSchedule(remaining, availableDays);
+const availKeys = new Set(availableDays.map(dateKey));
+const moves = state.__moves || {};
+const pins = {};
+remaining.forEach(it => { if (moves[it.id] && availKeys.has(moves[it.id])) pins[it.id] = moves[it.id]; });
+let schedule = buildSchedule(remaining, availableDays, pins);
 
 // Quota di oggi "congelata": spuntare un titolo completa la giornata, non ne porta altri
 if (syncReady && availableDays.length && sameDay(availableDays[0], today)) {
@@ -717,9 +899,13 @@ daily = { date: todayKey, ids: forced || schedule[0].items.map(i => i.id) };
 state.__daily = daily;
 saveState(state);
 }
-const frozen = daily.ids.map(id => mcuTrack.find(i => i.id === id)).filter(Boolean);
-const rest = remaining.filter(i => !daily.ids.includes(i.id));
-schedule = [{ date: availableDays[0], items: frozen }].concat(buildSchedule(rest, availableDays.slice(1)));
+const fIds = daily.ids.filter(id => !(pins[id] && pins[id] !== todayKey));
+Object.keys(pins).forEach(id => { if (pins[id] === todayKey && !fIds.includes(id)) fIds.push(id); });
+const frozen = fIds.map(id => mcuTrack.find(i => i.id === id)).filter(Boolean);
+const order2 = {}; mcuTrack.forEach((t, k) => { order2[t.id] = k; });
+frozen.sort((x, y) => order2[x.id] - order2[y.id]);
+const rest = remaining.filter(i => !fIds.includes(i.id));
+schedule = [{ date: availableDays[0], items: frozen }].concat(buildSchedule(rest, availableDays.slice(1), pins));
 }
 
 const N = remaining.length;
@@ -755,14 +941,13 @@ const cb = document.createElement("input");
 cb.type = "checkbox";
 cb.checked = doneNow;
 cb.addEventListener("change", () => {
-const st = loadState();
-st[item.id] = cb.checked;
-saveState(st);
-render();
+setChecked(item.id, cb.checked);
 });
 const label = document.createElement("label");
 label.textContent = item.title;
 label.appendChild(durSpan(item));
+const pt = pinTag(item, pins); if (pt) label.appendChild(pt);
+const stg = seenTag(item, state); if (stg) label.appendChild(stg);
 if (item.note) {
 const note = document.createElement("span");
 note.className = "note";
@@ -771,6 +956,7 @@ label.appendChild(note);
 }
 row.appendChild(cb);
 row.appendChild(label);
+row.appendChild(moveBtn(item, pins, isChecked(state, item)));
 todayBox.appendChild(row);
 });
 const meta = document.createElement("div");
@@ -820,14 +1006,13 @@ const cb = document.createElement("input");
 cb.type = "checkbox";
 cb.checked = checked;
 cb.addEventListener("change", () => {
-const st = loadState();
-st[item.id] = cb.checked;
-saveState(st);
-render();
+setChecked(item.id, cb.checked);
 });
 const label = document.createElement("label");
 label.textContent = item.title;
 label.appendChild(durSpan(item));
+const pt = pinTag(item, pins); if (pt) label.appendChild(pt);
+const stg = seenTag(item, state); if (stg) label.appendChild(stg);
 if (item.note) {
 const note = document.createElement("span");
 note.className = "note";
@@ -836,6 +1021,7 @@ label.appendChild(note);
 }
 row.appendChild(cb);
 row.appendChild(label);
+row.appendChild(moveBtn(item, pins, isChecked(state, item)));
 dayDiv.appendChild(row);
 });
 agenda.appendChild(dayDiv);
@@ -876,14 +1062,13 @@ const cb = document.createElement("input");
 cb.type = "checkbox";
 cb.checked = checked;
 cb.addEventListener("change", () => {
-const st = loadState();
-st[item.id] = cb.checked;
-saveState(st);
-render();
+setChecked(item.id, cb.checked);
 });
 const label = document.createElement("label");
 label.textContent = item.title;
 label.appendChild(durSpan(item));
+const pt = pinTag(item, pins); if (pt) label.appendChild(pt);
+const stg = seenTag(item, state); if (stg) label.appendChild(stg);
 if (item.note && !item.isSeries) {
 const note = document.createElement("span");
 note.className = "note";
@@ -892,6 +1077,7 @@ label.appendChild(note);
 }
 row.appendChild(cb);
 row.appendChild(label);
+row.appendChild(moveBtn(item, pins, isChecked(state, item)));
 master.appendChild(row);
 });
 
